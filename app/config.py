@@ -229,6 +229,10 @@ class Settings(BaseSettings):
     SEARCH_CANDIDATE_FANOUT: int = int(os.getenv("SEARCH_CANDIDATE_FANOUT", "8"))
     SEARCH_CANDIDATE_MAX: int = int(os.getenv("SEARCH_CANDIDATE_MAX", "2000"))
 
+    # When true, a filtered search returns only documents the same search returns without
+    # filters. When false, filters change the scores, so other documents can appear.
+    APPLY_FILTERS_AFTER_SCORING: bool = os.getenv("APPLY_FILTERS_AFTER_SCORING", "false").lower() == "true"
+
     # Environment configuration
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "local")  # local, production, staging, etc.
 

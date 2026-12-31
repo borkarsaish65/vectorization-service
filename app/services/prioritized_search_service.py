@@ -381,6 +381,11 @@ class PrioritizedSearchService:
 
             self._log_search_request(request, top_k, filter_conditions)
 
+            # A filter changes which documents are searched, and so their scores. Filtering
+            # after scoring keeps the scores equal to a search without filters.
+            should_filter_after_scoring = settings.APPLY_FILTERS_AFTER_SCORING and filter_conditions is not None
+            filter_during_search = None if should_filter_after_scoring else filter_conditions
+
             # "hybrid" (default) applies the title/summary boost below; "semantic" skips
             # it. Checked here, before ranking, so semantic search can also skip the
             # extra bookkeeping that only the boost step needs.
@@ -400,7 +405,7 @@ class PrioritizedSearchService:
                     search_fields=search_fields,
                     query_text=sparse_query_text,
                     query_embeddings=query_embeddings,
-                    filter_conditions=filter_conditions,
+                    filter_conditions=filter_during_search,
                     # Bounded candidate pool per field — keeps HNSW ef small (dominant
                     # query cost). See _candidate_limit / SEARCH_CANDIDATE_* config.
                     limit=self._candidate_limit(top_k),
@@ -416,7 +421,7 @@ class PrioritizedSearchService:
                     search_fields=search_fields,
                     weights=weights,
                     query_embeddings=query_embeddings,
-                    filter_conditions=filter_conditions,
+                    filter_conditions=filter_during_search,
                     # Bounded candidate pool per field (see note above).
                     limit=self._candidate_limit(top_k),
                 )
@@ -464,6 +469,12 @@ class PrioritizedSearchService:
                 prethreshold_by_source_out=prethreshold_by_source,
                 sparse_issued=sparse_issued,
             )
+
+            if should_filter_after_scoring:
+                unique_source_results = self._keep_results_matching_filter(
+                    unique_source_results, filter_conditions
+                )
+                top_results = unique_source_results[:top_k]
 
             # Source_ids injected by the title/summary boost below (filtered out of the
             # semantic pool). Tracked so total_results counts them — otherwise the
@@ -1473,7 +1484,28 @@ class PrioritizedSearchService:
         
         logger.info(f"Filtered {len(ranked_results)} results to {len(unique_results)} unique sources")
         return unique_results
-    
+
+    def _keep_results_matching_filter(
+        self, results: List[Dict[str, Any]], filter_conditions: models.Filter
+    ) -> List[Dict[str, Any]]:
+        """Keep the results that match the filter, in the same order."""
+        if not results:
+            return []
+
+        result_ids = [result["id"] for result in results]
+        matching_points, _ = qdrant_client.scroll(
+            collection_name=self.collection_name,
+            scroll_filter=models.Filter(must=[filter_conditions, models.HasIdCondition(has_id=result_ids)]),
+            limit=len(result_ids),
+            with_payload=False,
+            with_vectors=False,
+        )
+        matching_ids = {point.id for point in matching_points}
+
+        matching_results = [result for result in results if result["id"] in matching_ids]
+        logger.info(f"Filter after scoring: kept {len(matching_results)} of {len(results)} documents")
+        return matching_results
+
     def _scroll_and_collect_unique_sources(self, filter_conditions) -> dict:
         """Scroll through documents and collect unique sources"""
         unique_sources = {}
